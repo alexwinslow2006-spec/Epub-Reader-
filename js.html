@@ -1,0 +1,351 @@
+<script>
+// 1. Explicitly load JSZip first, then Epub.js
+// Using stable CDNs known to work well together.
+const loadScript = (src) => new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = src;
+    script.async = false; // Important: Load in order
+    script.onload = () => resolve(true);
+    script.onerror = () => reject(new Error(`Failed to load: ${src}`));
+    document.head.appendChild(script);
+});
+
+window.__initFable = async () => {
+    try {
+        console.log("Initializing Fable EPUB Engine...");
+        
+        // Try loading from a reliable CDN
+        await loadScript('https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js');
+        console.log("JSZip loaded.");
+        
+        await loadScript('https://cdn.jsdelivr.net/npm/epubjs@0.3.93/dist/epub.min.js');
+        console.log("Epub.js loaded.");
+
+        if (typeof window.ePub !== 'function' || typeof window.JSZip !== 'function') {
+            throw new Error("Libraries loaded but objects not found on window.");
+        }
+        
+        alert("EPUB Engine ready! You can now add books.");
+        
+    } catch (error) {
+        console.error("EPUB Engine Initialization Failed:", error);
+        alert("Could not load EPUB engine. \n\nPlease check your internet connection and try again.\nError: " + error.message);
+        
+        // Fallback: If CDNs fail, we show a message instead of crashing
+        const addBtn = document.getElementById('addButton');
+        if(addBtn) {
+            addBtn.disabled = true;
+            addBtn.textContent = "EPUB Support Offline";
+        }
+    }
+};
+
+// Run the initialization immediately
+__initFable();
+
+// 2. Keep your existing database and UI logic
+(function() {
+    const $ = id => document.getElementById(id), DB = 'fable-epub-library-v1';
+    let db, books = [], activeCategory = 'All', currentBook = null, epub = null, rendition = null;
+    let fontSize = 19, theme = 'light', spacing = '1.7';
+    const categories = ['Reading', 'Planned', 'Completed', 'Dropped'];
+    const palette = [['#49366d','#b08ad5'],['#274c55','#80b9a8'],['#784c55','#d99a9d']];
+
+    const req = (mode, fn) => new Promise((resolve, reject) => {
+        let tx, request;
+        try {
+            tx = db.transaction('books', mode);
+            request = fn(tx.objectStore('books'));
+        } catch (e) {
+            reject(e); return;
+        }
+        tx.oncomplete = () => resolve(request ? request.result : undefined);
+        tx.onerror = () => reject(tx.error || new Error('Database operation failed'));
+        tx.onabort = () => reject(tx.error || new Error('Database operation was cancelled'));
+    });
+
+    function toast(msg) {
+        const t = $('toast');
+        t.textContent = msg;
+        t.classList.add('show');
+        setTimeout(() => t.classList.remove('show'), 2500);
+    }
+
+    function openModal(html) {
+        $('modalRoot').innerHTML = `<div class="modalback" id="backdrop"><div class="modal">${html}</div></div>`;
+        $('backdrop').onclick = e => { if(e.target.id === 'backdrop') closeModal(); }
+    }
+
+    function closeModal() { $('modalRoot').innerHTML = ''; }
+
+    function counts() {
+        let c = { 'All': books.length, 'Reading': 0, 'Planned': 0, 'Completed': 0, 'Dropped': 0 };
+        categories.forEach(k => c[k] = books.filter(b => b.category === k).length);
+        
+        $('totalCount').textContent = c.All;
+        $('readingCount').textContent = c.Reading; $('completedCount').textContent = c.Completed;
+        $('plannedCount').textContent = c.Planned; $('countAll').textContent = c.All;
+        $('countReading').textContent = c.Reading; $('countPlanned').textContent = c.Planned;
+        $('countCompleted').textContent = c.Completed; $('countDropped').textContent = c.Dropped;
+    }
+
+    function esc(s) {
+        return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    function render() {
+        counts();
+        let q = $('search').value.toLowerCase();
+        let arr = books.filter(b => (activeCategory === 'All' || b.category === activeCategory) && (b.title + ' ' + (b.author || '')).toLowerCase().includes(q));
+
+        $('bookGrid').innerHTML = arr.length ? arr.map((b, i) => {
+            let colors = palette[Math.abs(hash(b.id)) % palette.length];
+            return `<article class="book" style="animation-delay:${Math.min(i*45,300)}ms">
+                <button class="more" data-action="manage" data-id="${b.id}">•••</button>
+                <div class="bookcover" style="--c1:${colors[0]};--c2:${colors[1]}"><span class="bookglyph">✧</span></div>
+                <div class="bookbody">
+                    <div class="booktitle" title="${esc(b.title)}">${esc(b.title)}</div>
+                    <div class="author">${esc(b.author || 'Unknown author')}</div>
+                    <div class="bookmeta"><span class="tag">${esc(b.category)}</span><span class="muted">${Math.round((b.progress||0)*100)}%</span></div>
+                    <div class="progressline"><i style="width:${Math.round((b.progress||0)*100)}%"></i></div>
+                    <button class="secondary" data-action="read" data-id="${b.id}" style="width:100%;margin-top:10px;padding:8px">Open book ↗</button>
+                </div></article>`;
+        }).join('') : `<div class="empty"><div class="emoji">✧</div><h3>Your story shelf is waiting</h3><p>Add an EPUB to begin building your collection.</p></div>`;
+    }
+
+    function hash(s) { let h = 0; for (let c of s) h = (h * 31 + c.charCodeAt(0)) | 0; return h; }
+
+    function uploadDialog() {
+        if (!window.ePub) {
+            alert("EPUB engine is not ready. Please wait a few seconds and try again.");
+            return;
+        }
+
+        openModal(`
+            <h3>Add a new book</h3>
+            <label>EPUB file</label><input id="newFile" class="field" type="file" accept=".epub">
+            <label>Book title</label><input id="newTitle" class="field" placeholder="Title">
+            <label>Author</label><input id="newAuthor" class="field" placeholder="Author">
+            <label>Shelf</label><select id="newCategory" class="select">${categories.map(c => `<option>${c}</option>`).join('')}</select>
+            <p class="muted" id="msg">EPUB files up to 150 MB.</p>
+            <div class="modal-actions"><button class="secondary" id="cancelAdd">Cancel</button><button class="primary" id="confirmAdd">Add book</button></div>
+        `);
+        
+        $('cancelAdd').onclick = closeModal;
+        
+        $('newFile').onchange = () => {
+            let f = $('newFile').files[0];
+            if (f) {
+                if (!f.name.toLowerCase().endsWith('.epub')) {
+                    $('msg').textContent = "❌ Please select a valid .epub file.";
+                    $('msg').style.color = "#ff6b6b";
+                    return;
+                }
+                if (!$('newTitle').value) $('newTitle').value = f.name.replace(/\.epub$/i, '');
+                $('msg').textContent = `✅ ${f.name} selected. ${(f.size / 1048576).toFixed(1)} MB.`;
+                $('msg').style.color = "var(--muted)";
+            }
+        };
+
+        $('confirmAdd').onclick = async () => {
+            let f = $('newFile').files[0];
+            if (!f) { $('msg').textContent = '❌ Choose an EPUB file first.'; return; }
+            
+            if (f.size > 150 * 1024 * 1024) { $('msg').textContent = '❌ File too large (>150MB).'; return; }
+
+            let b = { 
+                id: Date.now().toString() + Math.random().toString(16).slice(2), 
+                title: $('newTitle').value.trim(), 
+                author: $('newAuthor').value.trim(), 
+                file: f, // Store the file object
+                category: $('newCategory').value, 
+                progress: 0, 
+                added: Date.now() 
+            };
+
+            try {
+                await req('readwrite', s => s.put(b));
+                books.unshift(b);
+                closeModal(); render(); toast('Added to ' + b.category);
+            } catch (e) {
+                $('msg').textContent = '❌ Storage full. Clear browser space.';
+            }
+        };
+    }
+
+    function manageDialog(id) {
+        let b = books.find(x => x.id === id); if (!b) return;
+        openModal(`
+            <h3>${esc(b.title)}</h3>
+            <p class="muted">${esc(b.author || 'Unknown author')}</p>
+            <label>Move to shelf</label>
+            <select class="select" id="moveCategory">${categories.map(c => `<option ${c===b.category?'selected':''}>${c}</option>`).join('')}</select>
+            <div class="modal-actions" style="justify-content:space-between">
+                <button class="secondary" id="deleteBook" style="color:#f39a9a">Delete</button>
+                <div><button class="secondary" id="cancelManage">Cancel</button><button class="primary" id="saveCat">Save</button></div>
+            </div>
+        `);
+
+        $('cancelManage').onclick = closeModal;
+        $('saveCat').onclick = async () => {
+            b.category = $('moveCategory').value;
+            await req('readwrite', s => s.put(b)); closeModal(); render();
+        };
+        $('deleteBook').onclick = async () => {
+            await req('readwrite', s => s.delete(id)); 
+            books = books.filter(x => x.id !== id); closeModal(); render(); toast('Book deleted.');
+        };
+    }
+
+    function showLibrary() {
+        document.body.classList.remove('reader-open');
+        $('readerView').classList.remove('reader-fullscreen');
+        $('readerSettingsCard').classList.remove('open');
+        if (rendition) { try { rendition.destroy(); } catch(e){} rendition = null; }
+        if (epub) { try { epub.destroy(); } catch(e){} epub = null; }
+        $('readerView').style.display = 'none'; $('libraryView').style.display = 'block'; render();
+    }
+
+    function applySettings() {
+        if (!rendition) return;
+        let colors = { light: ['#f7f0e3', '#302a25'], sepia: ['#e9d8b5', '#493c2d'], dark: ['#191821', '#e6e0ee'] }[theme];
+        let font = $('fontChoice').value;
+        rendition.themes.default({
+            'body, p, div, span, li': { 'font-family': `"${font}", Georgia, serif !important`, 'font-size': fontSize + 'px !important', 'line-height': spacing + ' !important', 'background-color': colors[0] + ' !important', 'color': colors[1] + ' !important' },
+            'a': { color: colors[1] }
+        });
+        $('fontSizeLabel').textContent = fontSize;
+    }
+
+    async function openBook(id) {
+        let b = books.find(x => x.id === id); if (!b) return;
+        
+        if (!window.ePub) {
+            alert("EPUB Engine is still loading. Wait a moment and try again.");
+            return;
+        }
+
+        currentBook = b;
+        document.body.classList.add('reader-open');
+        $('libraryView').style.display = 'none';
+        $('readerView').classList.add('reader-fullscreen');
+        $('readerView').style.display = 'flex';
+        
+        $('readerTitle').textContent = b.title; $('readerAuthor').textContent = b.author || '';
+        $('chapterLabel').textContent = 'Opening book...'; $('epubFrame').innerHTML = ''; $('toc').innerHTML = ''; $('toc').style.display = 'none';
+        
+        if (rendition) { try { rendition.destroy(); } catch(e){} rendition = null; }
+        if (epub) { try { epub.destroy(); } catch(e){} epub = null; }
+
+        try {
+            // Confirm file integrity
+            if (!b.file || typeof b.file.arrayBuffer !== 'function') throw new Error("Book data missing.");
+            
+            const buffer = await b.file.arrayBuffer();
+            if (buffer.byteLength < 100) throw new Error("Book file is empty.");
+            
+            // Check ZIP magic number
+            const view = new Uint8Array(buffer, 0, 4);
+            if (view[0] !== 0x50 || view[1] !== 0x4B) throw new Error("Invalid ZIP/EPUB file.");
+
+            epub = window.ePub(b.file);
+            rendition = epub.renderTo('epubFrame', { width: '100%', height: '100%', spread: 'none', flow: 'paginated' });
+            
+            rendition.on('rendered', applySettings);
+            rendition.on('relocated', async loc => {
+                b.location = loc.start.cfi; b.progress = loc.start.percentage || 0;
+                $('progress').textContent = Math.round(b.progress * 100) + '%';
+                // Save progress
+                try { await req('readwrite', s => s.put(b)); } catch(e){}
+            });
+
+            await epub.ready;
+            const nav = await epub.loaded.navigation;
+            (nav.toc || []).forEach(item => {
+                let btn = document.createElement('button'); btn.textContent = item.label;
+                btn.onclick = () => rendition.display(item.href); $('toc').appendChild(btn);
+            });
+            $('toc').style.display = $('toc').children.length ? 'grid' : 'none';
+
+            await rendition.display(b.location || undefined);
+            applySettings();
+
+        } catch (e) {
+            console.error("EPUB Error:", e);
+            $('chapterLabel').textContent = "Error: " + e.message;
+            toast("Could not read this EPUB.");
+        }
+    }
+
+    // Bind UI Events
+    $('addButton').onclick = uploadDialog;
+    $('search').oninput = render;
+    
+    $('accountButton').onclick = () => {
+        let menu = $('accountMenu'); let open = menu.classList.toggle('open');
+        $('accountButton').setAttribute('aria-expanded', String(open));
+    };
+
+    document.addEventListener('click', e => {
+        if (!e.target.closest('.topright')) {
+            $('accountMenu').classList.remove('open');
+            $('accountButton').setAttribute('aria-expanded', 'false');
+        }
+    });
+
+    $('accountMenu').onclick = e => {
+        let item = e.target.closest('[data-menu-category]');
+        if (item) {
+            activeCategory = item.dataset.menuCategory;
+            render(); $('accountMenu').classList.remove('open');
+        }
+    };
+    
+    $('tabs').onclick = e => {
+        let t = e.target.closest('[data-category]');
+        if (t) {
+            activeCategory = t.dataset.category;
+            render();
+        }
+    };
+
+    $('bookGrid').onclick = e => {
+        let b = e.target.closest('[data-action]');
+        if (b) {
+            if (b.dataset.action === 'read') openBook(b.dataset.id);
+            if (b.dataset.action === 'manage') manageDialog(b.dataset.id);
+        }
+    };
+
+    $('backLibrary').onclick = showLibrary;
+    $('readerToolsToggle').onclick = () => {
+        const card = $('readerSettingsCard');
+        card.classList.toggle('open');
+    };
+    
+    $('prev').onclick = () => { if (rendition) rendition.prev(); };
+    $('next').onclick = () => { if (rendition) rendition.next(); };
+    
+    $('fontSize').oninput = () => { fontSize = +$('fontSize').value; applySettings(); };
+    $('lineSpacing').onchange = () => { spacing = $('lineSpacing').value; applySettings(); };
+    document.querySelectorAll('.themechoice').forEach(b => b.onclick = () => { theme = b.dataset.theme; applySettings(); });
+
+    // Initialize DB
+    let open = indexedDB.open(DB, 1);
+    open.onupgradeneeded = () => open.result.createObjectStore('books', { keyPath: 'id' });
+    open.onsuccess = async () => {
+        db = open.result;
+        try {
+            books = await req('readonly', s => s.getAll());
+            books.sort((a, b) => (b.added || 0) - (a.added || 0));
+            render();
+            // Show a toast if engine loaded successfully
+            if(window.ePub) toast("EPUB Reader Ready!");
+        } catch (e) {
+            $('bookGrid').innerHTML = '<div class="empty">Storage Error</div>';
+        }
+    };
+    open.onerror = () => $('bookGrid').innerHTML = '<div class="empty">Browser not supported</div>';
+
+})();
+</script>
