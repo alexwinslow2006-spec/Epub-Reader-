@@ -1,0 +1,467 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Local EPUB Reader</title>
+    <style>
+        :root {
+            --bg: #f4f1ea; /* Classic paper color */
+            --text: #2c241b;
+            --accent: #4a6fa5;
+            --header-bg: #ffffff;
+            --border: #e0ded9;
+        }
+        body.dark-mode {
+            --bg: #1a1a1a;
+            --text: #e0e0e0;
+            --accent: #8ab4f8;
+            --header-bg: #2d2d2d;
+            --border: #404040;
+        }
+
+        * { box-sizing: border-box; transition: background 0.3s, color 0.3s; }
+        body {
+            margin: 0; font-family: 'Georgia', serif;
+            background-color: var(--bg); color: var(--text);
+            display: flex; flex-direction: column; height: 100vh; overflow: hidden;
+        }
+
+        /* --- Header & Nav --- */
+        header {
+            background: var(--header-bg); border-bottom: 1px solid var(--border);
+            padding: 15px 25px; display: flex; justify-content: space-between; align-items: center;
+            flex-shrink: 0; box-shadow: 0 2px 5px rgba(0,0,0,0.05);
+        }
+        h1 { font-size: 1.5rem; margin: 0; font-weight: 700; color: var(--accent); display: flex; align-items: center; gap: 10px; }
+        
+        .nav-controls { display: flex; gap: 10px; }
+        button, select {
+            padding: 8px 16px; border-radius: 6px; border: 1px solid var(--border);
+            background: #fff; color: var(--text); cursor: pointer; font-size: 0.9rem;
+        }
+        button:hover { background-color: var(--border); }
+        
+        .theme-toggle { background: none; border: none; font-size: 1.2rem; padding: 0 10px; color: var(--accent); }
+
+        /* --- Reader Area --- */
+        #reader-container {
+            flex-grow: 1; position: relative; overflow-y: auto;
+            display: flex; justify-content: center; padding: 40px;
+        }
+
+        #book-frame {
+            width: 100%; max-width: 850px; box-shadow: 0 4px 20px rgba(0,0,0,0.15);
+            border: 1px solid var(--border);
+        }
+        iframe { width: 100%; height: 100%; border: none; }
+
+        /* --- File Upload Overlay --- */
+        #upload-screen {
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background: var(--bg); z-index: 100; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 30px;
+        }
+        .upload-box {
+            width: 300px; height: 200px; border: 2px dashed var(--border); border-radius: 16px;
+            display: flex; align-items: center; justify-content: center; cursor: pointer; font-size: 1.2rem; color: var(--muted);
+            transition: all 0.3s; background: rgba(255,255,255,0.3);
+        }
+        .upload-box:hover { border-color: var(--accent); background: rgba(74, 111, 165, 0.1); }
+        .hidden { display: none !important; }
+
+        /* --- Reader Controls --- */
+        .reader-controls {
+            position: fixed; bottom: 30px; right: 30px; display: flex; flex-direction: column; gap: 15px; z-index: 50;
+        }
+        .control-btn {
+            width: 45px; height: 45px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+            box-shadow: 0 4px 10px rgba(0,0,0,0.2); font-size: 1.4rem; background: white; color: var(--text);
+        }
+        .control-btn:hover { transform: scale(1.1); color: var(--accent); border-color: var(--accent); }
+        
+        /* Table of Contents Popup */
+        #toc-panel {
+            position: absolute; left: 0; top: 0; height: 100%; width: 300px; background: var(--header-bg);
+            box-shadow: 2px 0 10px rgba(0,0,0,0.1); transform: translateX(-100%); transition: transform 0.3s ease;
+            z-index: 60; overflow-y: auto; display: flex; flex-direction: column; border-right: 1px solid var(--border);
+        }
+        #toc-panel.open { transform: translateX(0); }
+        .toc-header { padding: 20px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; font-weight: bold; }
+        .toc-list { padding: 0; margin: 0; } .toc-item { padding: 12px 20px; font-size: 0.95rem; cursor: pointer; border-bottom: 1px solid var(--border); }
+        .toc-item:hover { background-color: rgba(74, 111, 165, 0.08); }
+        
+        /* Settings Modal */
+        #settings-modal {
+            position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); background: var(--header-bg);
+            padding: 30px; border-radius: 12px; box-shadow: 0 20px 50px rgba(0,0,0,0.3); z-index: 70; width: 350px; border: 1px solid var(--border);
+        }
+        .setting-group { margin-bottom: 20px; }
+        .setting-group label { display: block; margin-bottom: 8px; font-weight: 600; font-size: 0.9rem; }
+        .setting-group input[type="range"] { width: 100%; cursor: pointer; }
+        .setting-group select { width: 100%; padding: 8px; background: #f9f9f9; }
+    </style>
+</head>
+<body>
+
+    <!-- Upload Screen (Initial State) -->
+    <div id="upload-screen">
+        <h1>📖 EPUB Reader</h1>
+        <p style="color: var(--muted);">Select a book to start reading offline.</p>
+        <div class="upload-box" id="dropZone">
+            <div style="text-align: center;">
+                <span style="font-size: 3rem; margin-bottom: 10px; display:block">📂</span>
+                <p>Click or Drag & Drop an .epub file</p>
+            </div>
+            <input type="file" id="fileInput" accept="application/epub+zip" style="display: none;">
+        </div>
+        <p style="font-size: 0.8rem; opacity: 0.7;">Supports local files only. No uploads to server.</p>
+    </div>
+
+    <!-- Main App (Hidden Initially) -->
+    <div id="app-container" class="hidden" style="height: 100%; width: 100%;">
+        <header>
+            <h1>📖 <span id="bookTitle">My Book</span></h1>
+            <div class="nav-controls">
+                <button onclick="toggleToc()">Contents</button>
+                <button onclick="movePage(-1)">← Prev</button>
+                <button onclick="movePage(1)">Next →</button>
+                <button onclick="toggleTheme()" class="theme-toggle" title="Toggle Dark/Light">🌙</button>
+                <button onclick="toggleSettings()" title="Appearance Settings">Aa</button>
+                <button onclick="exitReader()" style="background: var(--accent); color: white; border: none;">Exit</button>
+            </div>
+        </header>
+
+        <div id="reader-container">
+            <div id="toc-panel">
+                <div class="toc-header">
+                    <span>Table of Contents</span>
+                    <button onclick="toggleToc()" style="padding: 4px 10px;">✕</button>
+                </div>
+                <div id="toc-list" class="toc-list">
+                    <!-- Content inserted by JS -->
+                </div>
+            </div>
+
+            <div id="book-frame">
+                <iframe id="book-area"></iframe>
+            </div>
+        </div>
+
+        <!-- Floating Controls -->
+        <div class="reader-controls">
+            <button class="control-btn" onclick="zoom(-1)">-</button>
+            <button class="control-btn" onclick="zoom(1)">+</button>
+            <button class="control-btn" onclick="toggleTheme()" title="Theme">☀/☾</button>
+            <button class="control-btn" onclick="toggleSettings()" title="Settings">Aa</button>
+        </div>
+
+        <!-- Settings Modal -->
+        <div id="settings-modal" class="hidden">
+            <h2 style="margin-top:0; border-bottom:1px solid var(--border); padding-bottom:10px;">Reading Settings</h2>
+            
+            <div class="setting-group">
+                <label>Font Family</label>
+                <select id="fontChoice">
+                    <option value="Georgia">Georgia</option>
+                    <option value="Times New Roman">Times New Roman</option>
+                    <option value="Arial">Arial</option>
+                    <option value="Verdana">Verdana</option>
+                    <option value="serif">Serif</option>
+                    <option value="sans-serif">Sans-serif</option>
+                </select>
+            </div>
+
+            <div class="setting-group">
+                <label>Font Size: <span id="fontSizeValue">20</span>px</label>
+                <input type="range" id="fontSizeSlider" min="12" max="50" value="20">
+            </div>
+
+            <div class="setting-group">
+                <label>Line Spacing</label>
+                <input type="range" id="lineSpacingSlider" min="1.0" max="3.0" step="0.1" value="1.5">
+            </div>
+
+            <div class="setting-group">
+                <button onclick="toggleSettings()" style="width:100%; background: var(--accent); color:white; border:none; padding:10px;">Close Settings</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Scripts -->
+    <!-- Note: We're using CDN versions to ensure compatibility if local paths are tricky,
+         but you can easily change these to './epubjs/dist/epub.min.js' if you host them locally -->
+    <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/epubjs@0.3.93/dist/epub.min.js"></script>
+
+    <script>
+        // --- Configuration & Variables ---
+        let book = null;
+        let rendition = null;
+        const iframe = document.getElementById('book-area');
+        const bookTitleDisplay = document.getElementById('bookTitle');
+        const tocList = document.getElementById('toc-list');
+
+        // --- File Upload Handling ---
+        const dropZone = document.getElementById('dropZone');
+        const fileInput = document.getElementById('fileInput');
+        const uploadScreen = document.getElementById('upload-screen');
+        const appContainer = document.getElementById('app-container');
+
+        dropZone.addEventListener('click', () => fileInput.click());
+        
+        fileInput.addEventListener('change', (e) => {
+            if (e.target.files.length > 0) {
+                loadBook(e.target.files[0]);
+            }
+        });
+
+        dropZone.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            dropZone.style.borderColor = 'var(--accent)';
+            dropZone.style.background = 'rgba(74, 111, 165, 0.05)';
+        });
+
+        dropZone.addEventListener('dragleave', (e) => {
+            e.preventDefault();
+            dropZone.style.borderColor = 'var(--border)';
+            dropZone.style.background = '';
+        });
+
+        dropZone.addEventListener('drop', (e) => {
+            e.preventDefault();
+            dropZone.style.borderColor = 'var(--border)';
+            if (e.dataTransfer.files.length > 0) {
+                loadBook(e.dataTransfer.files[0]);
+            }
+        });
+
+        // --- EPUB Reading Logic ---
+        function loadBook(file) {
+            if (!file.name.endsWith('.epub')) {
+                alert("Please select a valid .epub file.");
+                return;
+            }
+
+            try {
+                uploadScreen.classList.add('hidden');
+                appContainer.classList.remove('hidden');
+                document.body.style.overflow = 'hidden'; // Prevent body scroll, only iframe scrolls
+
+                // Create an object URL for the local file (Blob)
+                const url = URL.createObjectURL(file);
+
+                book = ePub(url, {
+                    openAs: 'epub', // Default is 'epub'
+                    requestHeaders: { 'Accept': 'application/epub+zip' }
+                });
+
+                bookTitleDisplay.textContent = "Loading...";
+
+                // Render Configuration
+                const options = {
+                    width: '100%',
+                    height: window.innerHeight - 60,
+                    flow: 'paginated', // 'scrolled' for long continuous scroll
+                    spread: 'none',
+                    allowPopups: true
+                };
+
+                rendition = book.renderTo('book-area', options);
+
+                // Event Listeners
+                rendition.events.on('rendered', (section) => {
+                    updateToc(); // Load TOC when book is ready
+                    bookTitleDisplay.textContent = book.directory.title || "Untitled Book";
+                });
+
+                rendition.events.on('relocated', (loc) => {
+                    console.log("New Location: " + loc.start.cfi);
+                });
+
+                rendition.events.on('error', (err) => {
+                    alert("Error loading EPUB: " + err.message);
+                    exitReader();
+                });
+
+                // Render the book
+                book.ready.then(() => {
+                    console.log("Book Ready");
+                    // Set initial settings
+                    applySettings();
+                    rendition.display();
+                });
+
+            } catch (error) {
+                console.error("Load Error:", error);
+                alert("Could not load EPUB. Ensure it's not DRM protected.");
+                exitReader();
+            }
+        }
+
+        // --- Navigation Functions ---
+
+        function movePage(direction) {
+            if (rendition) {
+                if (direction === 1) rendition.next();
+                else rendition.prev();
+            }
+        }
+
+        function zoom(delta) {
+            if (!rendition) return;
+            const currentSize = parseInt(window.getComputedStyle(iframe.contentDocument.body).fontSize) || 16;
+            let newSize = currentSize + delta;
+            if (newSize < 10) newSize = 10;
+            if (newSize > 60) newSize = 60;
+            
+            // Apply font size via CSS in the iframe
+            iframe.contentDocument.body.style.fontSize = newSize + "px";
+            
+            // Update slider
+            document.getElementById('fontSizeSlider').value = newSize;
+            document.getElementById('fontSizeValue').textContent = newSize;
+        }
+
+        function toggleTheme() {
+            document.body.classList.toggle('dark-mode');
+            applySettings(); // Re-apply font settings to dark mode colors if needed
+        }
+
+        function toggleToc() {
+            document.getElementById('toc-panel').classList.toggle('open');
+        }
+
+        function updateToc() {
+            if (!book) return;
+            
+            // Clear current list
+            tocList.innerHTML = '';
+            
+            // Get Table of Contents
+            book.navigation.toc.then((toc) => {
+                if (!toc || toc.length === 0) {
+                    tocList.innerHTML = '<div style="padding:20px; color:var(--muted)">No contents available.</div>';
+                    return;
+                }
+
+                toc.forEach((item, index) => {
+                    const li = document.createElement('div');
+                    li.className = 'toc-item';
+                    li.textContent = item.label;
+                    
+                    // Handle nested chapters
+                    if (item.subitems && item.subitems.length > 0) {
+                        li.innerHTML += `<span style="float:right; font-size:0.8em; opacity:0.7">▼</span>`;
+                        li.style.cursor = 'default';
+                        
+                        // Create a sub-list (simplified for this view)
+                        const subList = document.createElement('div');
+                        subList.style.marginLeft = '20px';
+                        subList.style.borderLeft = '1px solid var(--border)';
+                        subList.style.paddingLeft = '10px';
+                        
+                        item.subitems.forEach(sub => {
+                            const subItem = document.createElement('div');
+                            subItem.className = 'toc-item';
+                            subItem.style.fontSize = '0.9em';
+                            subItem.textContent = "• " + sub.label;
+                            subItem.onclick = (e) => {
+                                e.stopPropagation(); // Prevent onClick on parent
+                                rendition.display(sub.href);
+                                toggleToc();
+                            };
+                            subList.appendChild(subItem);
+                        });
+                        li.appendChild(subList);
+                        
+                        // Toggle subitems visibility
+                        li.onclick = () => {
+                            subList.style.display = subList.style.display === 'none' ? 'block' : 'none';
+                        };
+                        subList.style.display = 'none'; // Start hidden
+                    } else {
+                        li.onclick = () => {
+                            rendition.display(item.href);
+                            toggleToc();
+                        };
+                    }
+                    tocList.appendChild(li);
+                });
+            });
+        }
+
+        // --- Settings Logic ---
+        const fontSelect = document.getElementById('fontChoice');
+        const fontSizeSlider = document.getElementById('fontSizeSlider');
+        const fontSizeValue = document.getElementById('fontSizeValue');
+        const lineSpacingSlider = document.getElementById('lineSpacingSlider');
+        const settingsModal = document.getElementById('settings-modal');
+
+        function toggleSettings() {
+            settingsModal.classList.toggle('hidden');
+        }
+
+        function applySettings() {
+            if (!rendition || !iframe.contentDocument) return;
+
+            const font = fontSelect.value;
+            const size = fontSizeSlider.value + 'px';
+            const spacing = lineSpacingSlider.value;
+            
+            const themeColors = document.body.classList.contains('dark-mode') 
+                ? { bg: '#1a1a1a', fg: '#e0e0e0' } 
+                : { bg: '#f4f1ea', fg: '#2c241b' };
+
+            // Inject CSS into the iframe
+            let styleSheet = iframe.contentDocument.createElement("style");
+            styleSheet.innerHTML = `
+                body {
+                    font-family: "${font}", serif, sans-serif !important;
+                    font-size: ${size} !important;
+                    line-height: ${spacing} !important;
+                    background-color: ${themeColors.bg} !important;
+                    color: ${themeColors.fg} !important;
+                }
+                a { color: var(--accent); }
+            `;
+            
+            // Remove old styles if they exist to avoid duplication
+            const oldStyle = iframe.contentDocument.querySelector('#reader-custom-style');
+            if (oldStyle) oldStyle.remove();
+            styleSheet.id = 'reader-custom-style';
+            iframe.contentDocument.head.appendChild(styleSheet);
+        }
+
+        // Bind Settings
+        fontSelect.addEventListener('change', applySettings);
+        fontSizeSlider.addEventListener('input', (e) => {
+            fontSizeValue.textContent = e.target.value;
+            applySettings();
+        });
+        lineSpacingSlider.addEventListener('input', applySettings);
+
+        // --- Exit Reader ---
+        function exitReader() {
+            if (book) {
+                try { book.destroy(); } catch(e){}
+            }
+            if (rendition) {
+                try { rendition.destroy(); } catch(e){}
+            }
+            
+            // Clean up Blob URL to free memory
+            if (URL.revokeObjectURL) {
+                // We can't easily get the URL back from the book object, so we just reload page
+                // Or we could store the URL in a global variable to revoke it here
+            }
+            
+            uploadScreen.classList.remove('hidden');
+            appContainer.classList.add('hidden');
+            location.reload(); // Simplest way to reset state completely
+        }
+
+        // Initialize with a default font size
+        fontSizeValue.textContent = fontSizeSlider.value;
+    </script>
+</body>
+</html>
